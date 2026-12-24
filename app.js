@@ -1010,34 +1010,71 @@ function repairUnescapedQuotes(jsonStr) {
 }
 
 // 日期解析小工具
-function parseDateAndContent(text) {
-    // 支援格式：YYYY/MM/DD, YYYY-MM-DD, MM/DD, MM-DD
-    const fullDateRegex = /(\d{4})[-\/](\d{1,2})[-\/](\d{1,2})/; // 抓 2025/12/25
-    const shortDateRegex = /(\d{1,2})[-\/](\d{1,2})/; // 抓 12/25
+// 緊接在分數／範圍後面的量詞，代表那是份量或次數，不是日期
+const QUANTITY_UNIT_REGEX =
+    /^\s*(碗|份|顆|個|片|杯|塊|條|根|盤|包|串|瓶|罐|匙|隻|支|粒|盒|球|張|口|下|次|組|圈|趟|分鐘|小時|秒|公里|公斤|公克|克|斤|便當|kg|km|ml|cc|g)/i;
 
+// 日期必須在開頭，或接在空白／標點後面（「只吃1/2」不算日期）
+const DATE_BOUNDARY_REGEX = /[\s，。、；：！？,;:!?()（）【】「」]$/;
+
+/**
+ * 組出當天中午的 Date；不存在的日期（如 13/45、2/30）回傳 null
+ */
+function buildDate(year, month, day) {
+    const date = new Date(year, month - 1, day, 12, 0, 0, 0);
+    return date.getMonth() === month - 1 && date.getDate() === day
+        ? date
+        : null;
+}
+
+/**
+ * 從文字中找出第一個有效日期，回傳 { date, raw, index }，找不到回傳 null
+ */
+function findDate(text) {
+    // YYYY/MM/DD、YYYY-MM-DD：格式明確，出現在任何位置都算
+    const fullDateRegex = /(?<!\d)(\d{4})([-\/])(\d{1,2})\2(\d{1,2})(?!\d)/g;
+    for (const match of text.matchAll(fullDateRegex)) {
+        const date = buildDate(+match[1], +match[3], +match[4]);
+        if (date) return { date, raw: match[0], index: match.index };
+    }
+
+    // MM/DD、MM-DD：容易和份量混淆，需要檢查前後文
+    const shortDateRegex =
+        /(?<![\d.\/-])(\d{1,2})([-\/])(\d{1,2})(?![\d\/-]|\.\d)/g;
+    for (const match of text.matchAll(shortDateRegex)) {
+        const [raw, first, separator, second] = match;
+        const before = text.slice(0, match.index);
+        const after = text.slice(match.index + raw.length);
+
+        if (before && !DATE_BOUNDARY_REGEX.test(before)) continue;
+
+        // 像分數（1/2）或範圍（8-10）且後面接量詞時，視為份量
+        const isFraction =
+            separator === "/" && +first < +second && +second <= 10;
+        const isRange = separator === "-" && +first < +second;
+        if ((isFraction || isRange) && QUANTITY_UNIT_REGEX.test(after))
+            continue;
+        if (isFraction && after.startsWith("的")) continue;
+
+        const date = buildDate(new Date().getFullYear(), +first, +second);
+        if (date) return { date, raw, index: match.index };
+    }
+
+    return null;
+}
+
+function parseDateAndContent(text) {
+    const match = findDate(text);
     let targetDate = new Date();
     let cleanText = text;
-    let found = false;
 
-    // 1. 先找完整日期 (YYYY/MM/DD)
-    const fullMatch = text.match(fullDateRegex);
-    if (fullMatch) {
-        // fullMatch[0] 是抓到的日期字串
-        targetDate = new Date(fullMatch[0]);
+    if (match) {
+        targetDate = match.date;
         // 把日期從文字中移除，剩下的就是內容
-        cleanText = text.replace(fullMatch[0], "").trim();
-        found = true;
-    } else {
-        const shortMatch = text.match(shortDateRegex);
-        if (shortMatch) {
-            const currentYear = new Date().getFullYear();
-            const month = shortMatch[1];
-            const day = shortMatch[2];
-            // 組合日期字串
-            targetDate = new Date(`${currentYear}-${month}-${day}`);
-            cleanText = text.replace(shortMatch[0], "").trim();
-            found = true;
-        }
+        cleanText = (
+            text.slice(0, match.index) +
+            text.slice(match.index + match.raw.length)
+        ).trim();
     }
 
     targetDate.setHours(12, 0, 0, 0);
@@ -1045,7 +1082,7 @@ function parseDateAndContent(text) {
     return {
         date: targetDate.toISOString(), // 轉成 Notion 看得懂的 ISO 格式
         text: cleanText,
-        found: found,
+        found: match !== null,
     };
 }
 
